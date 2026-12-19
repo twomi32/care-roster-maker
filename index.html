@@ -285,7 +285,17 @@ function generateSchedule(){
  let forced={},specialIds=new Set(),conflicts=[];
  for(let st of staff){for(let i=0;i<2;i++){let hist=m.previousShifts[st.id][i],pat=patternShift(st,prevDates[i]);if(pat&&hist!==pat&&!isSixDayPattern(st))conflicts.push(`${st.name}: 전월 ${prevDates[i]} 근무(${hist==='D'?'주간':hist==='N'?'야간':'휴무'})가 반복 패턴(${pat==='D'?'주간':pat==='N'?'야간':'휴무'})과 다릅니다.`)}let built=buildEmployeeForced(st,m,days);if(built.special)specialIds.add(st.id);conflicts.push(...built.issues);for(let d=1;d<=days;d++)forced[`${d}|${st.id}`]=built.forced[d]}
  if(conflicts.length){if(fallbackTrialMode){fallbackTrialFailed=true;return;}if(conflicts.some(x=>x.includes('야간 최소'))&&tryBestAlternativeFallback(staff.filter(st=>specialIds.has(st.id))))return;showIssues([...new Set(conflicts)]);return}
- let protectedStaff=staff.filter(st=>specialIds.has(st.id));let totalWork=staff.reduce((sum,st)=>sum+days-offTargetFor(st,m),0),base=0,flex=[],dayCounts={};for(let d=1;d<=days;d++){let b=dayCountBounds(d,m);dayCounts[d]=b.min;base+=b.min+m.nightCount;for(let k=0;k<b.max-b.min;k++)flex.push(d)}let extra=totalWork-base;if(extra<0||extra>flex.length){if(fallbackTrialMode){fallbackTrialFailed=true;return;}if(tryBestAlternativeFallback(protectedStaff))return;showIssues(['직원별 휴무 목표를 합산한 근무 가능 횟수와 하루 주간·야간 필요 인원이 맞지 않습니다.']);return}let shuffled=[...flex].sort(()=>Math.random()-.5);for(let i=0;i<extra;i++)dayCounts[shuffled[i]]++;
+ let protectedStaff=staff.filter(st=>specialIds.has(st.id));let totalWork=staff.reduce((sum,st)=>sum+days-offTargetFor(st,m),0),base=0,flex=[],dayCounts={},forcedCountIssues=[];
+ // 패턴·직접 지정 근무를 먼저 반영한다. 강제 주간이 이미 7명인 날짜를 6명으로 뽑아 무조건 실패시키던 순서 의존 문제를 방지한다.
+ for(let d=1;d<=days;d++){
+  let b=dayCountBounds(d,m),forcedD=staff.filter(st=>forced[`${d}|${st.id}`]==='D').length,forcedN=staff.filter(st=>forced[`${d}|${st.id}`]==='N').length;
+  if(forcedD>b.max)forcedCountIssues.push(`${d}일: 패턴·지정 주간 근무가 ${forcedD}명으로 최대 ${b.max}명을 초과합니다.`);
+  if(forcedN>m.nightCount)forcedCountIssues.push(`${d}일: 패턴·지정 야간 근무가 ${forcedN}명으로 필요 인원 ${m.nightCount}명을 초과합니다.`);
+  dayCounts[d]=Math.max(b.min,forcedD);base+=dayCounts[d]+m.nightCount;
+  for(let k=0;k<Math.max(0,b.max-dayCounts[d]);k++)flex.push(d);
+ }
+ if(forcedCountIssues.length){if(fallbackTrialMode){fallbackTrialFailed=true;return;}showIssues(forcedCountIssues);return;}
+ let extra=totalWork-base;if(extra<0||extra>flex.length){if(fallbackTrialMode){fallbackTrialFailed=true;return;}if(tryBestAlternativeFallback(protectedStaff))return;showIssues([`전체 근무 가능 횟수 ${totalWork}회와 패턴·지정 근무를 먼저 반영한 최소 필요 횟수 ${base}회가 맞지 않습니다. 주간 인원 범위 또는 개인별 휴무 목표를 확인하세요.`]);return}let shuffled=[...flex].sort(()=>Math.random()-.5);for(let i=0;i<extra;i++)dayCounts[shuffled[i]]++;
  if(protectedStaff.reduce((sum,st)=>sum+nightMinimumFor(st,m),0)>days*m.nightCount){if(fallbackTrialMode){fallbackTrialFailed=true;return;}if(tryBestAlternativeFallback(protectedStaff))return;showIssues(['주주야야휴휴 직원들의 야간 최소 횟수 합계가 이 달 전체 야간 배정 가능 횟수보다 많습니다.']);return}
  let best=null,bestScore=Infinity,failStats={};const noteFail=msg=>{failStats[msg]=(failStats[msg]||0)+1};for(let attempt=0;attempt<(fallbackTrialMode?700:2400);attempt++){let cand={0:{},'-1':{} };for(let st of staff){cand[-1][st.id]=m.previousShifts[st.id][0];cand[0][st.id]=m.previousShifts[st.id][1]}let off=Object.fromEntries(staff.map(x=>[x.id,0])),night=Object.fromEntries(staff.map(x=>[x.id,0])),dayWork=Object.fromEntries(staff.map(x=>[x.id,0])),failed=false;
   for(let d=1;d<=days;d++){cand[d]={};for(let st of staff){let v=forced[`${d}|${st.id}`];if(v)cand[d][st.id]=v;}
@@ -301,9 +311,29 @@ function generateSchedule(){
   if(!failed&&staff.some(st=>off[st.id]!==offTargetFor(st,m)))failed=true;if(!failed&&protectedStaff.some(st=>night[st.id]<nightMinimumFor(st,m)))failed=true;if(!failed&&transitionScheduleIssues(cand,m.rules,days).length)failed=true;if(!failed&&(soloRuleIssues(cand).length||pairRuleIssues(cand).length))failed=true;if(failed)continue;
   let vals=staff.filter(st=>!specialIds.has(st.id)).map(st=>night[st.id]),dv=staff.map(st=>dayWork[st.id]),spread=vals.length>1?Math.max(...vals)-Math.min(...vals):0,variance=vals.length?vals.reduce((a,v)=>a+Math.pow(v-vals.reduce((x,y)=>x+y,0)/vals.length,2),0):0,score=spread*1000+(Math.max(...dv)-Math.min(...dv))*5+variance*10+transitionExtraOffPenalty(cand,m.rules,days)*20;if(score<bestScore){bestScore=score;best=cand}if(spread<=1&&transitionExtraOffPenalty(cand,m.rules,days)===0)break;
  }
- if(!best)best=searchScheduleBacktracking(m,staff,days,dayCounts,forced,specialIds,fallbackTrialMode?180000:700000);
+ if(!best){
+  // 한 번의 무작위 일별 인원 배치에 탐색이 종속되지 않도록, 주간 인원 1명 추가 날짜를 바꿔 재탐색한다.
+  // 기존 방식은 날짜별 추가 인원을 한 번만 추첨한 뒤 제한된 백트래킹을 수행해,
+  // 특정 날짜 조합이 전환·패턴·휴무 잔여량과 맞지 않으면 가능한 해도 놓칠 수 있었다.
+  const restartCount=fallbackTrialMode?1:6, nodeBudget=fallbackTrialMode?180000:260000;
+  for(let restart=0;restart<restartCount&&!best;restart++){
+   let retryCounts={},slots=[],retryBase=0;
+   for(let d=1;d<=days;d++){
+    let bounds=dayCountBounds(d,m),forcedD=staff.filter(st=>forced[`${d}|${st.id}`]==='D').length;
+    retryCounts[d]=Math.max(bounds.min,forcedD);retryBase+=retryCounts[d]+m.nightCount;
+    for(let k=0;k<Math.max(0,bounds.max-retryCounts[d]);k++)slots.push(d);
+   }
+   // 패턴·고정 근무로 이미 정해진 주간 수는 유지하고, 남은 추가 인원만 날짜를 바꿔 배치한다.
+   for(let i=slots.length-1;i>0;i--){let j=Math.floor(Math.random()*(i+1));[slots[i],slots[j]]=[slots[j],slots[i]];}
+   let requiredExtra=totalWork-retryBase;
+   if(requiredExtra<0||requiredExtra>slots.length)continue;
+   for(let i=0;i<requiredExtra;i++)retryCounts[slots[i]]++;
+   best=searchScheduleBacktracking(m,staff,days,retryCounts,forced,specialIds,nodeBudget);
+   if(best)dayCounts=retryCounts;
+  }
+ }
  if(!best){if(fallbackTrialMode){fallbackTrialFailed=true;return;}if(tryBestAlternativeFallback(protectedStaff))return;let causes=Object.entries(failStats).sort((a,b)=>b[1]-a[1]).slice(0,3).map(([msg,count])=>`${msg} (탐색 중 ${count}회)`);showIssues([...(causes.length?['현재 탐색에서 배정이 막힌 주요 지점:',...causes]:[]),...(protectedStaff.length?['주주야야휴휴 직원의 야간 최소 횟수·개인 휴무 목표 조합을 1단계씩 조정한 대안도 찾지 못했습니다. 야간 최소 횟수 또는 개인 휴무 목표를 직접 조정해 다시 시도해 주세요.']:['현재 설정 조합으로 근무표를 찾지 못했습니다. 희망 휴무·직접 지정 근무·일별 인원 조건을 확인해 주세요.'])]);return}
- best=balanceNightAssignments(best,m,staff,days,forced,specialIds);if(fallbackTrialMode){fallbackTrialSchedule=best;return;}m.schedule=best;persist();renderSchedule();let issues=validateSchedule();if(issues.length)showIssues(issues);else $('generationMessage').innerHTML='<div class="notice">근무표를 생성했습니다. 주주야야휴휴 직원의 개인별 야간 최소 횟수, 나머지 직원 간 야간 균등 배분, 휴가 후 패턴 재시작, 월별 휴무 목표 및 기타 필수 조건을 검사했습니다.</div>';toast('근무표 생성이 완료되었습니다.');
+ best=balanceNightAssignments(best,m,staff,days,forced,specialIds);if(fallbackTrialMode){fallbackTrialSchedule=best;return;}m.schedule=best;persist();renderSchedule();let issues=validateSchedule();if(issues.length)showIssues(issues);else $('generationMessage').innerHTML='<div class="notice">근무표를 생성했습니다. 일별 주간 인원, 야간 2명, 개인별 휴무 목표, 희망 휴무, 전환 규칙, 반복 패턴 및 추가 제한을 검증했습니다.</div>';toast('근무표 생성이 완료되었습니다.');
 }
 function validateSchedule(){let m=monthData(),s={...(m.schedule||{}),0:{},'-1':{}},days=daysInMonth(),issues=[],prevDates=previousMonthDates(),specialIds=new Set();for(let st of data.staff){if(!m.previousShifts?.[st.id]?.[0]||!m.previousShifts?.[st.id]?.[1])issues.push(`${st.name}: 전월 마지막 이틀 근무 이력이 입력되지 않았습니다.`);else{s[-1][st.id]=m.previousShifts[st.id][0];s[0][st.id]=m.previousShifts[st.id][1];for(let i=0;i<2;i++){let pat=patternShift(st,prevDates[i]),hist=m.previousShifts[st.id][i];if(pat&&pat!==hist&&!isSixDayPattern(st))issues.push(`${st.name}: 전월 ${prevDates[i]} 근무 이력이 반복 패턴과 다릅니다.`)}}let built=buildEmployeeForced(st,m,days);if(built.special)specialIds.add(st.id);issues.push(...built.issues);for(let d=1;d<=days;d++){let expected=built.forced[d],actual=s[d]?.[st.id];if(expected&&actual!==expected){if(built.special)issues.push(`${st.name}: ${d}일 반복 패턴 조정 또는 휴무 목표 미반영`);else if(st.pattern?.sequence?.length&&actual!==patternShift(st,`${activeMonth}-${String(d).padStart(2,'0')}`))issues.push(`${st.name}: ${d}일 반복 패턴 미반영`)}}}
  for(let d=1;d<=days;d++){let c=getCountsForDay(s,d),b=dayCountBounds(d,m);if(c.D.length<b.min||c.D.length>b.max)issues.push(`${d}일 주간 ${c.D.length}명 (기준 ${b.min===b.max?b.min:b.min+'~'+b.max}명${b.custom?' · 요일별 지정':''})`);if(c.N.length!==m.nightCount)issues.push(`${d}일 야간 ${c.N.length}명 (기준 ${m.nightCount}명)`)}for(let st of data.staff){let off=0,night=0;for(let d=1;d<=days;d++){let v=s[d]?.[st.id];if(v==='O')off++;if(v==='N')night++;if((v==='D'||v==='N')&&!transitionAllowed(st.id,d,v,s,m.rules))issues.push(`${st.name}: ${d}일 주야간 전환 규칙 위반`);if((m.requests[st.id]||[]).includes(d)&&v!=='O')issues.push(`${st.name}: ${d}일 필수 희망 휴무 미반영`);let fixed=m.fixedShifts?.[st.id]?.[d];if(fixed&&v!==fixed)issues.push(`${st.name}: ${d}일 지정 근무 미반영`)}let target=offTargetFor(st,m);if(off!==target)issues.push(`${st.name}: 휴무 ${off}일 (개별 목표 ${target}일)`);if(specialIds.has(st.id)&&night<nightMinimumFor(st,m))issues.push(`${st.name}: 주주야야휴휴 직원 야간근무 ${night}회 (최소 ${nightMinimumFor(st,m)}회 필요)`)}issues.push(...transitionScheduleIssues(s,m.rules,days),...soloRuleIssues(s),...pairRuleIssues(s));return [...new Set(issues)]}
