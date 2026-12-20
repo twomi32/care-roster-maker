@@ -284,8 +284,11 @@ function buildEmployeeForced(st,m,days){
   if(m.patternRelaxations?.[st.id]&&!applyOneCyclePatternRelaxation(st,m,days,forced))issues.push(`${st.name}: 주주야야휴휴 1회 완화에 필요한 안전한 휴무 이동 조합을 찾지 못했습니다.`);
   return {forced,issues,special:true};
  }
- const plan={};for(let d=1;d<=days;d++)plan[d]=patternShift(st,`${activeMonth}-${String(d).padStart(2,'0')}`);
+ const hasPattern=!!(st.pattern?.sequence?.length);
+ const plan={};for(let d=1;d<=days;d++)plan[d]=hasPattern?patternShift(st,`${activeMonth}-${String(d).padStart(2,'0')}`):null;
  for(let d=1;d<=days;d++){let fix=fixed[d],req=requests.has(d)?'O':null,pat=plan[d];if(fix&&req==='O'&&fix!=='O')issues.push(`${st.name}: ${d}일 지정 근무와 필수 희망 휴무가 충돌합니다.`);if(fix&&pat&&fix!==pat)issues.push(`${st.name}: ${d}일 직접 지정 근무와 반복 패턴(${pat==='D'?'주간':pat==='N'?'야간':'휴무'})이 충돌합니다.`);if(req&&pat&&req!==pat)issues.push(`${st.name}: ${d}일 필수 희망 휴무와 반복 패턴이 충돌합니다.`);if(st.pattern?.allowNoNight&&fix==='N')issues.push(`${st.name}: 야간근무 제외 패턴과 ${d}일 야간 지정 근무가 충돌합니다.`)}
+ // 반복 패턴이 없는 직원은 패턴 휴무 조정 대상이 아니다. 희망 휴무와 직접 지정만 고정하고, 나머지 날짜는 생성기가 월 휴무 목표에 맞춰 배정한다.
+ if(!hasPattern){const forcedOff=new Set([...requests]);for(let d=1;d<=days;d++)if(fixed[d]==='O')forcedOff.add(d);if(forcedOff.size>target)issues.push(`${st.name}: 필수 희망 휴무·지정 휴무 ${forcedOff.size}일이 개별 휴무 목표 ${target}일보다 많습니다.`);for(let d=1;d<=days;d++){if(fixed[d])forced[d]=fixed[d];else if(requests.has(d))forced[d]='O';else forced[d]=null;}return {forced,issues,special:false};}
  // 일반 반복 패턴도 직원별 월 휴무 목표를 반드시 맞춘다. 패턴 휴무가 부족하면 패턴 근무일 일부를 휴무로, 초과하면 패턴 휴무 일부를 유동 근무일로 조정한다.
  const forcedOff=new Set([...requests]);for(let d=1;d<=days;d++)if(fixed[d]==='O')forcedOff.add(d);
  if(forcedOff.size>target)issues.push(`${st.name}: 필수 희망 휴무·지정 휴무 ${forcedOff.size}일이 개별 휴무 목표 ${target}일보다 많습니다.`);
